@@ -22,6 +22,8 @@ ENV_FILE = SCRIPT_DIR / ".env"
 DATA_DIR = SCRIPT_DIR / "data"
 REPOS_FILE = DATA_DIR / "repos.json"
 CONFIG_FILE = SCRIPT_DIR / "gitsync_gui.json"
+# 자식 프로세스(git, cmd)의 콘솔 창 생성 억제 플래그 (Windows 전용, 그 외 OS는 0)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def load_env_config() -> dict:
@@ -66,7 +68,9 @@ def run_git(args: list[str], cwd: str | None = None) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW
         )
         output = (result.stdout + result.stderr).strip()
         return result.returncode == 0, output
@@ -1336,6 +1340,8 @@ class GitSyncGUI:
                     ["cmd", "/c", "rmdir", "/s", "/q", local_path],
                     capture_output=True,
                     text=True,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=CREATE_NO_WINDOW,
                 )
                 if result.returncode == 0:
                     return True, ""
@@ -1476,7 +1482,9 @@ class GitSyncGUI:
                     result = subprocess.run(
                         ["cmd", "/c", "rmdir", "/s", "/q", local_path],
                         capture_output=True,
-                        text=True
+                        text=True,
+                        stdin=subprocess.DEVNULL,
+                        creationflags=CREATE_NO_WINDOW
                     )
                     if result.returncode == 0:
                         self.append_log(f"  ✅ 로컬 폴더 삭제 완료 (대체 방법)\n")

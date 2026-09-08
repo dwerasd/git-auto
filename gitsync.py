@@ -29,6 +29,8 @@ REPOS_FILE = DATA_DIR / "repos.json"
 
 MAX_RETRY_ROUNDS = 3  # HTTP 500 재시도 최대 횟수
 RETRY_WAIT_SECONDS = 300  # 재시도 대기 시간 (5분)
+# 자식 프로세스(git)의 콘솔 창 생성 억제 플래그 (Windows 전용, 그 외 OS는 0)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def load_config() -> dict:
@@ -143,7 +145,9 @@ def run_git(args: list[str], cwd: str | None = None) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace"
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW
         )
         output = (result.stdout + result.stderr).strip()
         return result.returncode == 0, output
@@ -696,9 +700,13 @@ def pause_before_exit() -> None:
     읽을 수 없으므로, 호출 측에서 오류가 있을 때만 이 함수로 대기시킨다.
     stdin이 없는 비대화형(파이프/리다이렉트) 환경에서는 그냥 통과한다.
     """
+    # pythonw(백그라운드) 실행 시 sys.stdin은 None이므로 대기 자체를 건너뛴다
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
+
     try:
         input("\n오류가 발생했습니다. 창을 닫으려면 Enter 키를 누르세요...")
-    except (EOFError, KeyboardInterrupt):
+    except (EOFError, KeyboardInterrupt, RuntimeError):
         pass  # 비대화형이거나 Ctrl+C면 대기 없이 종료
 
 
