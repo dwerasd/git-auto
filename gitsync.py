@@ -21,9 +21,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from gitcred import git_env
+
 
 SCRIPT_DIR = Path(__file__).parent
-ENV_FILE = SCRIPT_DIR / ".env"
 DATA_DIR = SCRIPT_DIR / "data"
 REPOS_FILE = DATA_DIR / "repos.json"
 
@@ -31,31 +32,6 @@ MAX_RETRY_ROUNDS = 3  # HTTP 500 재시도 최대 횟수
 RETRY_WAIT_SECONDS = 300  # 재시도 대기 시간 (5분)
 # 자식 프로세스(git)의 콘솔 창 생성 억제 플래그 (Windows 전용, 그 외 OS는 0)
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-
-def load_config() -> dict:
-    """.env 파일에서 설정 로드"""
-    config = {
-        "GITHUB_USER": "",
-        "GITHUB_TOKEN": "",
-        "CLONE_BASE_PATH": ""
-    }
-    
-    if not ENV_FILE.exists():
-        print(f"오류: 설정 파일이 없습니다: {ENV_FILE}")
-        sys.exit(1)
-    
-    with open(ENV_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line and "=" in line and not line.startswith("#"):
-                key, value = line.split("=", 1)
-                key = key.strip()
-                value = value.strip()
-                if key in config:
-                    config[key] = value
-    
-    return config
 
 
 def load_repos() -> dict:
@@ -147,6 +123,7 @@ def run_git(args: list[str], cwd: str | None = None) -> tuple[bool, str]:
             encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
+            env=git_env(),
             creationflags=CREATE_NO_WINDOW
         )
         output = (result.stdout + result.stderr).strip()
@@ -338,30 +315,6 @@ def get_behind_ahead_count(repo_path: str, branch: str) -> tuple[int, int]:
     return behind, ahead
 
 
-def _set_remote_url_with_token(repo_full: str, repo_path: str, token: str) -> None:
-    """origin URL에 토큰을 임시로 삽입"""
-    if not token:
-        return
-    try:
-        owner, repo_name = repo_full.split("/")
-        token_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-        run_git(["remote", "set-url", "origin", token_url], repo_path)
-    except Exception:
-        pass
-
-
-def _restore_remote_url(repo_full: str, repo_path: str, token: str) -> None:
-    """origin URL에서 토큰 제거(보안)"""
-    if not token:
-        return
-    try:
-        owner, repo_name = repo_full.split("/")
-        clean_url = f"https://github.com/{owner}/{repo_name}.git"
-        run_git(["remote", "set-url", "origin", clean_url], repo_path)
-    except Exception:
-        pass
-
-
 def scrub_secrets(text: str) -> str:
     """git 출력에서 자격증명(토큰) 마스킹 (콘솔/로그 노출 방지)
 
@@ -376,19 +329,15 @@ def scrub_secrets(text: str) -> str:
     return text
 
 
-def pull_with_token(repo_full: str, repo_path: str, branch: str, token: str) -> tuple[bool, str]:
-    """토큰 설정/복원까지 포함한 pull 실행"""
-    _set_remote_url_with_token(repo_full, repo_path, token)
+def pull_origin(repo_path: str, branch: str) -> tuple[bool, str]:
+    """origin pull (인증은 윈도우 자격 증명 관리자)"""
     success, output = run_git(["pull", "origin", branch], repo_path)
-    _restore_remote_url(repo_full, repo_path, token)
     return success, scrub_secrets(output)
 
 
-def fetch_with_token(repo_full: str, repo_path: str, token: str) -> tuple[bool, str]:
-    """토큰 설정/복원까지 포함한 fetch 실행"""
-    _set_remote_url_with_token(repo_full, repo_path, token)
+def fetch_origin(repo_path: str) -> tuple[bool, str]:
+    """origin fetch (인증은 윈도우 자격 증명 관리자)"""
     success, output = run_git(["fetch", "origin"], repo_path)
-    _restore_remote_url(repo_full, repo_path, token)
     return success, scrub_secrets(output)
 
 
@@ -447,9 +396,7 @@ def parse_conflicting_refs(git_output: str) -> list[str]:
     return refs
 
 
-def resolve_ref_conflict_and_fetch(
-    repo_full: str, repo_path: str, token: str, prev_output: str
-) -> tuple[bool, str]:
+def resolve_ref_conflict_and_fetch(repo_path: str, prev_output: str) -> tuple[bool, str]:
     """D/F ref 충돌을 외과적으로 해소하고 fetch 재시도
 
     fetch 에러에 명시된 충돌 단독 ref('refs/remotes/origin/x')만
@@ -469,14 +416,12 @@ def resolve_ref_conflict_and_fetch(
     if not conflicting:
         return False, prev_output  # 파싱 불가 → 복구 불가, 원본 오류 반환
 
-    _set_remote_url_with_token(repo_full, repo_path, token)
     clean_stale_ref_locks(repo_path)  # 중단 잔재 정리 (update-ref 차단 해소)
     del_logs: list[str] = []  # ref 삭제 결과 로그
     for ref in conflicting:
         ok_del, out_del = run_git(["update-ref", "-d", ref], repo_path)  # 충돌 ref 삭제
         del_logs.append(f"삭제 {ref}: {'ok' if ok_del else out_del}")
     ok_fetch, out_fetch = run_git(["fetch", "origin"], repo_path)  # 정리 후 재fetch
-    _restore_remote_url(repo_full, repo_path, token)
     combined = ("\n".join(del_logs) + "\n" + out_fetch).strip()  # 진단용 합산 출력
     return ok_fetch, scrub_secrets(combined)
 
@@ -514,7 +459,7 @@ def hard_reset_to_remote(repo_path: str, branch: str) -> tuple[bool, str]:
     return True, (out + "\n" + out2).strip()
 
 
-def auto_recover_and_pull(repo_full: str, repo_path: str, branch: str, token: str) -> tuple[bool, str]:
+def auto_recover_and_pull(repo_path: str, branch: str) -> tuple[bool, str]:
     """머지 충돌/미병합 파일이 있더라도 무인으로 최신 상태까지 맞추려 시도.
 
     전략:
@@ -528,7 +473,7 @@ def auto_recover_and_pull(repo_full: str, repo_path: str, branch: str, token: st
     abort_merge(repo_path)
 
     # 2) pull 재시도
-    ok_pull, out_pull = pull_with_token(repo_full, repo_path, branch, token)
+    ok_pull, out_pull = pull_origin(repo_path, branch)
     if ok_pull:
         return True, out_pull
 
@@ -542,7 +487,7 @@ def auto_recover_and_pull(repo_full: str, repo_path: str, branch: str, token: st
         print(f"  📦 로컬 백업 완료: {backup_result}")
 
     # 3) fetch
-    ok_fetch, out_fetch = fetch_with_token(repo_full, repo_path, token)
+    ok_fetch, out_fetch = fetch_origin(repo_path)
     if not ok_fetch:
         return False, f"fetch 실패: {out_fetch}"
 
@@ -555,10 +500,10 @@ def auto_recover_and_pull(repo_full: str, repo_path: str, branch: str, token: st
     run_git(["checkout", "-f", branch], repo_path)
 
     # 6) 최종 pull
-    return pull_with_token(repo_full, repo_path, branch, token)
+    return pull_origin(repo_path, branch)
 
 
-def sync_repository(sub: dict, token: str) -> dict:
+def sync_repository(sub: dict) -> dict:
     """단일 저장소 동기화 (업데이트 체크 + pull)
     
     Returns:
@@ -575,20 +520,15 @@ def sync_repository(sub: dict, token: str) -> dict:
     if not os.path.exists(os.path.join(local_path, ".git")):
         return {"status": "error", "message": "Git 저장소 아님"}
     
-    # 토큰이 있으면 fetch에 사용
     owner, repo_name = repo.split("/")
-    if token:
-        # 임시로 토큰 URL 설정
-        token_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-        run_git(["remote", "set-url", "origin", token_url], local_path)
-    
+
     # fetch로 원격 정보 가져오기
-    success, output = fetch_with_token(repo, local_path, token)
+    success, output = fetch_origin(local_path)
 
     # 원격 추적 ref D/F 충돌: 충돌 ref 직접 삭제 후 재시도
     if not success and is_ref_conflict_error(output):
         print(f"\n  ⚠️ 원격 추적 ref 충돌(D/F). 충돌 ref 삭제 후 재시도...")
-        success, output = resolve_ref_conflict_and_fetch(repo, local_path, token, output)
+        success, output = resolve_ref_conflict_and_fetch(local_path, output)
 
     if not success:
         if is_repo_gone_error(output):
@@ -640,14 +580,14 @@ def sync_repository(sub: dict, token: str) -> dict:
         return {"status": "updated", "message": f"강제 리셋: {local_commit[:7]} → {remote_commit[:7]}"}
     
     # behind > 0: 업데이트 필요 - pull 실행
-    success, output = pull_with_token(repo, local_path, branch, token)
+    success, output = pull_origin(local_path, branch)
 
     if not success:
         # Filename too long 오류: core.longpaths 설정 후 재시도
         if is_filename_too_long_error(output):
             print(f"\n  ⚠️ Filename too long 오류 발생. core.longpaths 설정 후 재시도...")
             enable_longpaths(local_path)
-            success, output = pull_with_token(repo, local_path, branch, token)
+            success, output = pull_origin(local_path, branch)
             if success:
                 new_commit = get_local_commit(local_path)
                 if new_commit:
@@ -659,7 +599,7 @@ def sync_repository(sub: dict, token: str) -> dict:
             print(f"\n  ⚠️ 로컬 변경사항 충돌. 변경사항 폐기 후 재시도...")
             ok_discard, _ = discard_local_changes(local_path)
             if ok_discard:
-                success, output = pull_with_token(repo, local_path, branch, token)
+                success, output = pull_origin(local_path, branch)
                 if success:
                     new_commit = get_local_commit(local_path)
                     if new_commit:
@@ -668,7 +608,7 @@ def sync_repository(sub: dict, token: str) -> dict:
         
         # GUI와 동일하게: 충돌이면 무인 자동 복구로 최신까지 맞추기
         if is_merge_conflict_error(output) or has_unmerged_paths(local_path):
-            ok2, out2 = auto_recover_and_pull(repo, local_path, branch, token)
+            ok2, out2 = auto_recover_and_pull(local_path, branch)
             if not ok2:
                 return {"status": "error", "message": f"자동 복구 실패: {out2}"}
             # 복구 후 새 커밋 SHA 저장
@@ -712,8 +652,6 @@ def pause_before_exit() -> None:
 
 def sync_all():
     """모든 구독 저장소 동기화"""
-    config = load_config()
-    token = config.get("GITHUB_TOKEN", "")
     repos_data = load_repos()
     subscriptions = repos_data.get("subscriptions", [])
     
@@ -744,7 +682,7 @@ def sync_all():
         print(f"[{i}/{len(subscriptions)}] {repo}...", end=" ", flush=True)
 
         try:
-            result = sync_repository(sub, token)
+            result = sync_repository(sub)
         except Exception as e:  # 단일 저장소의 예기치 못한 예외가 전체 배치를 중단시키지 않도록 격리
             result = {"status": "error", "message": f"예외 발생: {scrub_secrets(str(e))}"}
         status = result["status"]
@@ -793,7 +731,7 @@ def sync_all():
             print(f"[재시도 {retry_round}-{i}/{len(retry_queue)}] {repo}...", end=" ", flush=True)
 
             try:
-                result = sync_repository(sub, token)
+                result = sync_repository(sub)
             except Exception as e:  # 단일 저장소의 예기치 못한 예외가 재시도 배치를 중단시키지 않도록 격리
                 result = {"status": "error", "message": f"예외 발생: {scrub_secrets(str(e))}"}
             status = result["status"]

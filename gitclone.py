@@ -35,7 +35,6 @@ def load_config() -> dict:
     """.env 파일에서 설정 로드"""
     config = {
         "GITHUB_USER": "",
-        "GITHUB_TOKEN": "",
         "CLONE_BASE_PATH": ""
     }
     
@@ -241,7 +240,6 @@ def clone_repository(repo_input: str, base_path: str | None = None, reset: bool 
     
     # 설정 로드
     config = load_config()
-    token = config.get("GITHUB_TOKEN", "")
     my_user = config.get("GITHUB_USER", "")
     
     # 저장소 정보 파싱
@@ -278,13 +276,13 @@ def clone_repository(repo_input: str, base_path: str | None = None, reset: bool 
     print(f"{'='*60}")
     print(f"  저장소: {owner}/{repo_name}")
     print(f"  대상 경로: {target_path}")
-    print(f"  토큰 사용: {'예' if token else '아니오 (공개 저장소만 가능)'}")
+    print("  인증: 윈도우 자격 증명 관리자")
     print()
     
     # 기존 폴더 처리
     if os.path.exists(target_path):
         if reset:
-            print(f"[1/4] 기존 폴더 삭제 중...")
+            print(f"[1/3] 기존 폴더 삭제 중...")
             try:
                 shutil.rmtree(target_path)
                 print("  삭제 완료")
@@ -296,7 +294,7 @@ def clone_repository(repo_input: str, base_path: str | None = None, reset: bool 
             print("  --reset 옵션으로 삭제 후 재클론 가능")
             return False
     else:
-        print(f"[1/4] 경로 확인...")
+        print(f"[1/3] 경로 확인...")
         print("  새 폴더 생성 예정")
     
     # 상위 디렉토리 생성
@@ -305,12 +303,9 @@ def clone_repository(repo_input: str, base_path: str | None = None, reset: bool 
         os.makedirs(parent_dir)
     
     # Clone URL 구성
-    print(f"[2/4] 저장소 클론 중...")
-    if token:
-        clone_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-    else:
-        clone_url = f"https://github.com/{owner}/{repo_name}.git"
-    
+    print(f"[2/3] 저장소 클론 중...")
+    clone_url = f"https://github.com/{owner}/{repo_name}.git"
+
     success, output = run_git(["clone", clone_url, target_path])
     
     if not success:
@@ -319,23 +314,14 @@ def clone_repository(repo_input: str, base_path: str | None = None, reset: bool 
         print()
         print("가능한 원인:")
         print("  1. 저장소가 존재하지 않음")
-        print("  2. private 저장소인데 토큰이 없거나 권한 부족")
+        print("  2. private 저장소인데 윈도우 자격 증명이 없거나 권한 부족 (git credential-manager github login)")
         print("  3. 네트워크 연결 문제")
         return False
     
     print("  클론 완료")
     
-    # 토큰이 포함된 URL을 일반 URL로 변경 (보안)
-    print(f"[3/4] URL 정리...")
-    if token:
-        clean_url = f"https://github.com/{owner}/{repo_name}.git"
-        run_git(["remote", "set-url", "origin", clean_url], target_path)
-        print("  원격 URL 정리 완료 (토큰 제거)")
-    else:
-        print("  완료")
-    
     # 구독 등록
-    print(f"[4/4] 구독 등록...")
+    print(f"[3/3] 구독 등록...")
     branch = get_default_branch(target_path)
     add_subscription(owner, repo_name, target_path, branch)
     

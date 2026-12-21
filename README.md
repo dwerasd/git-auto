@@ -26,12 +26,13 @@ git-auto/
 ├── gitinit.py        # 신규 저장소 초기화 + 푸시
 ├── gitclone.py       # 타인 저장소 클론 + 구독 등록
 ├── gitsync.py        # 구독 저장소 일괄 동기화 (CLI)
+├── gitcred.py        # 윈도우 자격 증명 관리자에서 GitHub 자격 증명 조회
 ├── gitclone_gui.py   # gitclone.py GUI
 ├── gitsync_gui.py    # gitsync.py GUI
 └── LICENSE           # MIT
 ```
 
-실행 시 스크립트 폴더에 `.env`(GITHUB_USER, GITHUB_TOKEN, 선택적으로 CLONE_BASE_PATH)와 `.gitignore` 템플릿, `data/repos.json`(구독 목록)이 필요하지만 저장소에는 포함되어 있지 않다(직접 생성 필요).
+실행 시 스크립트 폴더에 `.env`(GITHUB_USER, 선택적으로 CLONE_BASE_PATH)와 `.gitignore` 템플릿, `data/repos.json`(구독 목록)이 필요하지만 저장소에는 포함되어 있지 않다(직접 생성 필요).
 
 ## 빌드·실행
 
@@ -46,7 +47,7 @@ python gitclone_gui.py
 python gitsync_gui.py
 ```
 
-사전에 스크립트 폴더에 `.env` 파일을 만들어 `GITHUB_USER`, `GITHUB_TOKEN`을 설정해야 한다(gitclone.py/gitsync.py는 없어도 공개 저장소 한정으로 동작 가능, gitup.py/gitinit.py는 필수).
+GitHub 인증은 윈도우 자격 증명 관리자(Git Credential Manager)를 쓴다. 토큰을 `.env`나 원격 URL에 두지 않는다. 처음 한 번 `git credential-manager github login`으로 로그인하면 git 명령과 gitup.py/gitinit.py의 GitHub API 호출이 그 자격 증명을 쓴다(`gitcred.py`). gitsync.py는 로그인 창을 띄우지 않으므로, 자격 증명이 없으면 비공개 저장소 동기화만 실패한다.
 
 ## 상태
 

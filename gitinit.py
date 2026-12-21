@@ -16,34 +16,21 @@ import sys
 from pathlib import Path
 from urllib import request, error
 
+from gitcred import github_credential
+
 
 SCRIPT_DIR = Path(__file__).parent
-ENV_FILE = SCRIPT_DIR / ".env"
 GITIGNORE_TEMPLATE = SCRIPT_DIR / ".gitignore"
 
 
 def load_credentials() -> tuple[str, str]:
-    """.env 파일에서 계정 정보 로드"""
-    if not ENV_FILE.exists():
-        print(f"오류: 설정 파일이 없습니다: {ENV_FILE}")
-        print(".env 파일에 GITHUB_USER와 GITHUB_TOKEN을 설정하세요.")
-        sys.exit(1)
-    
-    credentials = {}
-    with open(ENV_FILE, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line and "=" in line and not line.startswith("#"):
-                key, value = line.split("=", 1)
-                credentials[key.strip()] = value.strip()
-    
-    user = credentials.get("GITHUB_USER", "")
-    token = credentials.get("GITHUB_TOKEN", "")
-    
+    """윈도우 자격 증명 관리자에서 GitHub 계정 정보 로드"""
+    user, token = github_credential()
     if not user or not token:
-        print("오류: .env에 GITHUB_USER와 GITHUB_TOKEN을 설정하세요.")
+        print("오류: 윈도우 자격 증명 관리자에 GitHub 로그인이 없습니다.")
+        print("  git credential-manager github login 으로 한 번 로그인하세요.")
         sys.exit(1)
-    
+
     return user, token
 
 
@@ -155,7 +142,7 @@ def init_repository(repo_path: str, public: bool = False):
     
     # 설정 확인
     if not github_user or not github_token:
-        print("오류: .env에 GITHUB_USER와 GITHUB_TOKEN을 설정하세요.")
+        print("오류: 윈도우 자격 증명 관리자에 GitHub 로그인이 없습니다.")
         return False
     
     # 경로 확인
@@ -166,7 +153,7 @@ def init_repository(repo_path: str, public: bool = False):
     os.chdir(repo_path)
     
     # 1. .gitignore 복사
-    print("[1/6] .gitignore 설정...")
+    print("[1/5] .gitignore 설정...")
     target_gitignore = Path(repo_path) / ".gitignore"
     if target_gitignore.exists():
         # 타겟 폴더에 이미 .gitignore가 있으면 덮어쓰지 않음
@@ -178,7 +165,7 @@ def init_repository(repo_path: str, public: bool = False):
         print(f"  경고: .gitignore 템플릿 없음 ({GITIGNORE_TEMPLATE})")
     
     # 2. Git 초기화
-    print("[2/6] Git 초기화...")
+    print("[2/5] Git 초기화...")
     if os.path.exists(os.path.join(repo_path, ".git")):
         shutil.rmtree(os.path.join(repo_path, ".git"))
         print("  기존 .git 폴더 삭제")
@@ -192,7 +179,7 @@ def init_repository(repo_path: str, public: bool = False):
     print("  초기화 완료")
     
     # 3. 파일 추가 및 커밋
-    print("[3/6] 파일 추가 및 커밋...")
+    print("[3/5] 파일 추가 및 커밋...")
     run_git(["add", "."], repo_path)
     success, output = run_git(["commit", "-m", "Initial commit"], repo_path)
     if not success and "nothing to commit" not in output:
@@ -200,7 +187,7 @@ def init_repository(repo_path: str, public: bool = False):
     print("  커밋 완료")
     
     # 4. 원격 저장소 확인/생성
-    print("[4/6] 원격 저장소 확인...")
+    print("[4/5] 원격 저장소 확인...")
     if check_repo_exists(github_user, github_token, repo_name):
         print(f"  저장소 존재 → {visibility}로 설정 변경")
         update_repo_visibility(github_user, github_token, repo_name, private)
@@ -211,25 +198,18 @@ def init_repository(repo_path: str, public: bool = False):
             return False
         print("  생성 완료")
     
-    # 5. 푸시 (토큰 포함 URL 사용)
-    print("[5/6] 푸시 중...")
+    # 5. 푸시 (인증은 윈도우 자격 증명 관리자)
+    print("[5/5] 푸시 중...")
     run_git(["remote", "remove", "origin"], repo_path)
-    
-    push_url = f"https://{github_user}:{github_token}@github.com/{github_user}/{repo_name}.git"
-    run_git(["remote", "add", "origin", push_url], repo_path)
-    
+
+    clean_url = f"https://github.com/{github_user}/{repo_name}.git"
+    run_git(["remote", "add", "origin", clean_url], repo_path)
+
     success, output = run_git(["push", "--force", "-u", "origin", "main"], repo_path)
     if not success:
         print(f"  오류: 푸시 실패 - {output}")
         return False
     print("  푸시 완료")
-    
-    # 6. 보안을 위해 토큰 없는 URL로 변경
-    print("[6/6] 정리...")
-    run_git(["remote", "remove", "origin"], repo_path)
-    clean_url = f"https://github.com/{github_user}/{repo_name}.git"
-    run_git(["remote", "add", "origin", clean_url], repo_path)
-    print("  원격 URL 정리 완료")
     
     print(f"\n{'='*50}")
     print(f" 완료!")

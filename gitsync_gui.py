@@ -28,7 +28,7 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def load_env_config() -> dict:
     """.env 파일에서 설정 로드"""
-    config = {"GITHUB_USER": "", "GITHUB_TOKEN": "", "CLONE_BASE_PATH": ""}
+    config = {"GITHUB_USER": "", "CLONE_BASE_PATH": ""}
     if ENV_FILE.exists():
         with open(ENV_FILE, "r", encoding="utf-8") as f:
             for line in f:
@@ -436,27 +436,9 @@ class GitSyncGUI:
             return ok2, out2
         return True, (out + "\n" + out2).strip()
 
-    def _pull_with_token(self, repo: str, repo_path: str, branch: str, token: str) -> tuple[bool, str]:
-        """토큰 설정/복원까지 포함한 pull 실행"""
-        if token:
-            try:
-                owner, repo_name = repo.split("/")
-                token_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-                run_git(["remote", "set-url", "origin", token_url], repo_path)
-            except Exception:
-                pass
-
-        success, output = run_git(["pull", "origin", branch], repo_path)
-
-        if token:
-            try:
-                owner, repo_name = repo.split("/")
-                clean_url = f"https://github.com/{owner}/{repo_name}.git"
-                run_git(["remote", "set-url", "origin", clean_url], repo_path)
-            except Exception:
-                pass
-
-        return success, output
+    def _pull_origin(self, repo_path: str, branch: str) -> tuple[bool, str]:
+        """origin pull (인증은 윈도우 자격 증명 관리자)"""
+        return run_git(["pull", "origin", branch], repo_path)
 
     def _log_git_status_summary(self, repo_path: str):
         """충돌/실패 상황에서 원인 파악을 돕는 최소한의 상태 요약 로그"""
@@ -470,7 +452,7 @@ class GitSyncGUI:
             suffix = "\n  ..." if len(lines) > 10 else ""
             self.root.after(0, lambda p=preview, s=suffix: self.append_log(f"  ℹ️ status --porcelain:\n{p}{s}\n", "info"))
 
-    def _auto_recover_and_pull(self, repo: str, repo_path: str, branch: str, token: str) -> tuple[bool, str]:
+    def _auto_recover_and_pull(self, repo: str, repo_path: str, branch: str) -> tuple[bool, str]:
         """머지 충돌/미병합 파일이 있더라도 무인으로 최신 상태까지 맞추려 시도.
 
         전략:
@@ -494,7 +476,7 @@ class GitSyncGUI:
 
         # 2) pull 재시도
         self.root.after(0, lambda: self.append_log("  ▶ 재시도: pull\n", "warning"))
-        ok_pull, out_pull = self._pull_with_token(repo, repo_path, branch, token)
+        ok_pull, out_pull = self._pull_origin(repo_path, branch)
         if ok_pull:
             return True, out_pull
 
@@ -525,7 +507,7 @@ class GitSyncGUI:
         run_git(["checkout", "-f", branch], repo_path)
 
         # 6) 최종 pull
-        ok_pull2, out_pull2 = self._pull_with_token(repo, repo_path, branch, token)
+        ok_pull2, out_pull2 = self._pull_origin(repo_path, branch)
         if ok_pull2:
             return True, out_pull2
         return False, out_pull2
@@ -953,7 +935,6 @@ class GitSyncGUI:
         self.root.after(0, lambda: self.set_running(True, "업데이트 확인 중..."))
         self.root.after(0, lambda: self.append_log(f"\n🔍 선택 {len(repos)}개 저장소 업데이트 확인\n", "info"))
 
-        token = self.env_config.get("GITHUB_TOKEN", "")
         update_count = 0
         error_count = 0
 
@@ -981,23 +962,7 @@ class GitSyncGUI:
                 continue
 
             # fetch
-            if token:
-                try:
-                    owner, repo_name = repo.split("/")
-                    token_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-                    run_git(["remote", "set-url", "origin", token_url], local_path)
-                except Exception:
-                    pass
-
             success, output = run_git(["fetch", "origin"], local_path)
-
-            if token:
-                try:
-                    owner, repo_name = repo.split("/")
-                    clean_url = f"https://github.com/{owner}/{repo_name}.git"
-                    run_git(["remote", "set-url", "origin", clean_url], local_path)
-                except Exception:
-                    pass
 
             if not success:
                 error_count += 1
@@ -1072,8 +1037,7 @@ class GitSyncGUI:
         
         local_path = sub.get("local_path", "")
         branch = sub.get("branch", "main")
-        token = self.env_config.get("GITHUB_TOKEN", "")
-        
+
         self.root.after(0, lambda: self.append_log(f"\n🔍 {repo} 업데이트 확인 중...\n"))
         
         # 1. 폴더 존재 확인
@@ -1092,18 +1056,8 @@ class GitSyncGUI:
         # 2. Fetch
         self.root.after(0, lambda: self.append_log(f"  📡 원격 정보 가져오는 중...\n"))
         
-        if token:
-            owner, repo_name = repo.split("/")
-            token_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-            run_git(["remote", "set-url", "origin", token_url], local_path)
-        
         success, output = run_git(["fetch", "origin"], local_path)
-        
-        if token:
-            owner, repo_name = repo.split("/")
-            clean_url = f"https://github.com/{owner}/{repo_name}.git"
-            run_git(["remote", "set-url", "origin", clean_url], local_path)
-        
+
         if not success:
             if is_repo_gone_error(output):
                 self.root.after(0, lambda: self.append_log(f"  🚫 저장소 삭제/비공개 전환됨\n", "error"))
@@ -1179,7 +1133,7 @@ class GitSyncGUI:
         self.root.after(0, lambda: self.append_log(f"  🔄 업데이트 필요: {local_commit[:7]} → {remote_commit[:7]}\n"))
         self.root.after(0, lambda: self.append_log(f"  ⬇️ 업데이트 중...\n"))
 
-        success, output = self._pull_with_token(repo, local_path, branch, token)
+        success, output = self._pull_origin(local_path, branch)
 
         if success:
             # 커밋 SHA 업데이트
@@ -1202,7 +1156,7 @@ class GitSyncGUI:
             if is_filename_too_long_error(output):
                 self.root.after(0, lambda: self.append_log("  ⚠️ Filename too long 오류. core.longpaths 설정 후 재시도...\n", "warning"))
                 enable_longpaths(local_path)
-                success2, output2 = self._pull_with_token(repo, local_path, branch, token)
+                success2, output2 = self._pull_origin(local_path, branch)
                 if success2:
                     new_commit = get_local_commit(local_path)
                     if new_commit:
@@ -1225,7 +1179,7 @@ class GitSyncGUI:
                 self.root.after(0, lambda: self.append_log("  ⚠️ 로컬 변경사항 충돌. 변경사항 폐기 후 재시도...\n", "warning"))
                 ok_discard, _ = discard_local_changes(local_path)
                 if ok_discard:
-                    success3, output3 = self._pull_with_token(repo, local_path, branch, token)
+                    success3, output3 = self._pull_origin(local_path, branch)
                     if success3:
                         new_commit = get_local_commit(local_path)
                         if new_commit:
@@ -1245,7 +1199,7 @@ class GitSyncGUI:
             
             if is_merge_conflict_error(output) or has_unmerged_paths(local_path):
                 self.root.after(0, lambda: self.append_log("  ❌ 업데이트 실패: 머지 충돌(미병합 파일)이 있습니다.\n", "error"))
-                ok2, out2 = self._auto_recover_and_pull(repo, local_path, branch, token)
+                ok2, out2 = self._auto_recover_and_pull(repo, local_path, branch)
                 if ok2:
                     new_commit = get_local_commit(local_path)
                     if new_commit:
@@ -1349,7 +1303,7 @@ class GitSyncGUI:
             except Exception as e2:
                 return False, str(e2)
 
-    def _clone_repo(self, repo_full: str, local_path: str, token: str) -> tuple[bool, str]:
+    def _clone_repo(self, repo_full: str, local_path: str) -> tuple[bool, str]:
         """지정 경로로 저장소를 클론한다. (기본: --recursive)"""
         try:
             owner, name = repo_full.split("/")
@@ -1357,8 +1311,6 @@ class GitSyncGUI:
             return False, f"잘못된 repo 형식: {repo_full}"
 
         url = f"https://github.com/{owner}/{name}.git"
-        if token:
-            url = f"https://{token}@github.com/{owner}/{name}.git"
 
         parent = os.path.dirname(local_path)
         if parent and not os.path.exists(parent):
@@ -1372,7 +1324,6 @@ class GitSyncGUI:
         self.root.after(0, lambda: self.set_running(True, f"재다운로드 중... ({len(repos)}개)"))
         self.root.after(0, lambda: self.append_log(f"\n♻️ 선택 {len(repos)}개 저장소 재다운로드(재클론) 시작\n", "info"))
 
-        token = self.env_config.get("GITHUB_TOKEN", "")
         ok_count = 0
         fail_count = 0
 
@@ -1400,7 +1351,7 @@ class GitSyncGUI:
                 continue
 
             self.root.after(0, lambda r=repo: self.append_log(f"  ⬇️ {r}: 클론 중...\n", "info"))
-            ok_clone, out_clone = self._clone_repo(repo, local_path, token)
+            ok_clone, out_clone = self._clone_repo(repo, local_path)
             if not ok_clone:
                 fail_count += 1
                 self.root.after(0, lambda r=repo, o=out_clone: self.append_log(f"  ❌ 클론 실패: {o}\n", "error"))
@@ -1556,8 +1507,6 @@ class GitSyncGUI:
         self.root.after(0, lambda: self.set_running(True, "업데이트 확인 중..."))
         self.root.after(0, self.clear_log)
         
-        token = self.env_config.get("GITHUB_TOKEN", "")
-        
         update_count = 0
         skipped_count = 0
         
@@ -1590,17 +1539,8 @@ class GitSyncGUI:
                 continue
             
             # fetch
-            owner, repo_name = repo.split("/")
-            if token:
-                token_url = f"https://{token}@github.com/{owner}/{repo_name}.git"
-                run_git(["remote", "set-url", "origin", token_url], local_path)
-            
             success, output = run_git(["fetch", "origin"], local_path)
-            
-            if token:
-                clean_url = f"https://github.com/{owner}/{repo_name}.git"
-                run_git(["remote", "set-url", "origin", clean_url], local_path)
-            
+
             if not success:
                 self.check_results[repo] = {"status": "error", "message": f"fetch 실패"}
                 self.root.after(0, lambda r=repo: self._update_tree_item(r, "⚠️", "fetch 실패", True))
@@ -1652,8 +1592,6 @@ class GitSyncGUI:
     
     def _sync_repos(self, repos: list[str]):
         """저장소 목록 동기화 (스레드 내에서 호출)"""
-        token = self.env_config.get("GITHUB_TOKEN", "")
-        
         updated = 0
         errors = 0
         
@@ -1674,7 +1612,7 @@ class GitSyncGUI:
                 continue
             
             owner, repo_name = repo.split("/")
-            success, output = self._pull_with_token(repo, local_path, branch, token)
+            success, output = self._pull_origin(local_path, branch)
             
             if success:
                 updated += 1
@@ -1689,7 +1627,7 @@ class GitSyncGUI:
                 errors += 1
                 if is_merge_conflict_error(output) or has_unmerged_paths(local_path):
                     self.root.after(0, lambda r=repo: self.append_log("  ❌ 실패: 머지 충돌(미병합 파일)이 있습니다.\n", "error"))
-                    ok2, out2 = self._auto_recover_and_pull(repo, local_path, branch, token)
+                    ok2, out2 = self._auto_recover_and_pull(repo, local_path, branch)
                     if ok2:
                         updated += 1
                         new_commit = get_local_commit(local_path)
