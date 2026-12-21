@@ -393,6 +393,15 @@ def parse_conflicting_refs(git_output: str) -> list[str]:
         ref = match.group(1)  # 충돌 단독 ref 경로
         if ref not in refs:
             refs.append(ref)
+    # stale ref 가 packed-refs 에 있으면 "exists; cannot create" 없이 새 ref 만 알린다:
+    #   " ! [new branch]  a/b -> origin/a/b  (unable to update local ref)"
+    # 원격은 a 와 a/b 를 함께 가질 수 없으므로 새 ref 의 상위 경로 ref 는 지워도 되는 stale ref 다.
+    for match in re.finditer(r"-> (\S+)\s+\(unable to update local ref\)", git_output):
+        parts = match.group(1).split("/")  # ['origin', 'a', 'b']
+        for k in range(2, len(parts)):
+            ref = "refs/remotes/" + "/".join(parts[:k])
+            if ref not in refs:
+                refs.append(ref)
     return refs
 
 
@@ -605,7 +614,16 @@ def sync_repository(sub: dict) -> dict:
                     if new_commit:
                         update_last_commit(owner, repo_name, new_commit)
                     return {"status": "updated", "message": f"{local_commit[:7]} → {remote_commit[:7]} (로컬변경 폐기)"}
-        
+                # 폐기 뒤에도 같은 오류 = .gitattributes eol 규칙과 커밋된 줄바꿈이 달라 생기는 지워지지 않는 변경.
+                # fetch 는 끝났으므로 원격 커밋으로 바로 맞춘다.
+                if is_local_changes_error(output):
+                    ok_reset, out_reset = hard_reset_to_remote(local_path, branch)
+                    if ok_reset:
+                        new_commit = get_local_commit(local_path)
+                        if new_commit:
+                            update_last_commit(owner, repo_name, new_commit)
+                        return {"status": "updated", "message": f"{local_commit[:7]} → {remote_commit[:7]} (원격으로 리셋)"}
+
         # GUI와 동일하게: 충돌이면 무인 자동 복구로 최신까지 맞추기
         if is_merge_conflict_error(output) or has_unmerged_paths(local_path):
             ok2, out2 = auto_recover_and_pull(local_path, branch)
@@ -664,7 +682,7 @@ def sync_all():
     print(f" 구독 저장소 동기화")
     print(f"{'='*60}")
     print(f"  총 {len(subscriptions)}개 저장소 확인")
-    print("  (gitsync.py는 실행 시 모든 항목을 자동 업데이트합니다: auto_update 플래그 무시)")
+    print("  (gitsync.py는 실행 시 모든 항목을 자동 업데이트합니다: auto_update 플래그 무시, archived 항목만 제외)")
     print()
     
     updated = 0  # 업데이트 완료 수
@@ -672,6 +690,7 @@ def sync_all():
     errors = 0  # 오류 수
     missing = 0  # 폴더 없음 수
     gone = 0  # 저장소 삭제/비공개 수
+    archived = 0  # 보관 처리(원본 삭제, 업데이트 제외) 수
     warnings = 0  # 데이터 초기화 의심 수
     error_repos: list[tuple[str, str]] = []  # 오류 발생 저장소 목록 (repo, message)
     warning_repos: list[tuple[str, str]] = []  # 경고 저장소 목록 (repo, message)
@@ -679,6 +698,10 @@ def sync_all():
 
     for i, sub in enumerate(subscriptions, 1):
         repo = sub.get("repo", "알 수 없음")
+        if sub.get("archived"):  # 원본이 사라져 로컬에만 보관하는 저장소
+            print(f"[{i}/{len(subscriptions)}] {repo}... 📦 보관(업데이트 제외)")
+            archived += 1
+            continue
         print(f"[{i}/{len(subscriptions)}] {repo}...", end=" ", flush=True)
 
         try:
@@ -775,6 +798,8 @@ def sync_all():
     print(f"  ⬜ 최신 상태: {up_to_date}개")
     if gone > 0:
         print(f"  🚫 저장소 삭제/비공개: {gone}개")
+    if archived > 0:
+        print(f"  📦 보관(업데이트 제외): {archived}개")
     if warnings > 0:
         print(f"  🛑 데이터 초기화 의심: {warnings}개")
     if missing > 0:
